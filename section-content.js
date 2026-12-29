@@ -6,7 +6,7 @@ const photo = (id, label, selector) => [field(`${id}_image`, label, selector, 'i
 const intro = selector => [field('eyebrow', 'Small heading', `${selector} .section-title .eyebrow`), field('heading', 'Heading', `${selector} .section-title h2`, 'heading'), field('intro', 'Introduction', `${selector} .section-title > p:last-child`, 'multiline')];
 export const sections = [
   { id: 'header', label: 'Announcement & navigation', target: '.announcement', fields: [
-    field('announcement', 'Announcement opening', '.announcement', 'label'), field('announcement_end', 'Announcement ending', '.announcement > span'), ...link('announcement_button', 'Announcement button', '.announcement > a'),
+    field('announcement', 'Announcement opening', '.announcement-opening', 'label'), field('announcement_end', 'Announcement ending', '.announcement > span:not(.announcement-opening)'), ...link('announcement_button', 'Announcement button', '.announcement > a'),
     ...photo('logo', 'Logo', '.header .brand-logo'), ...[1, 2, 3, 4].flatMap(n => link(`nav${n}`, `Navigation item ${n}`, `#navigation > a:nth-child(${n})`))] },
   { id: 'hero', label: 'Hero — main introduction', target: '.hero', fields: [
     field('eyebrow', 'Small heading', '.hero .eyebrow'), field('heading', 'Main heading (one line per line)', '.hero h1', 'heading'), field('intro', 'Introduction', '.hero .lead', 'multiline'),
@@ -49,6 +49,7 @@ export function safeImage(value) {
 }
 export function validateContent(section, content) {
   if (!content || typeof content !== 'object' || Array.isArray(content)) throw Error('Invalid section content.');
+  if (content.hiddenParts !== undefined && (!Array.isArray(content.hiddenParts) || content.hiddenParts.some(key => typeof key !== 'string'))) throw Error('Invalid visibility settings.');
   for (const f of section.fields) {
     const value = content[f.id];
     if (value === undefined) continue;
@@ -83,6 +84,8 @@ export function applyContent(document, section, content) {
       });
     }
   }
+  applyVisibility(document, section, content);
+  syncLinks(document);
   syncCollections(document);
 }
 
@@ -90,10 +93,99 @@ export function applyContent(document, section, content) {
 export function syncCollections(document) {
   const highlights = [...document.querySelectorAll('.values-track > span')];
   let first = true;
-  for (const item of highlights) { item.hidden = !item.textContent.trim(); item.toggleAttribute('data-first', first && !item.hidden); if (!item.hidden) first = false; }
+  for (const item of highlights) { item.hidden = item.hasAttribute('data-part-hidden') || !item.textContent.trim(); item.toggleAttribute('data-first', first && !item.hidden); if (!item.hidden) first = false; }
   const bar = document.querySelector('.values'); if (bar) bar.hidden = first;
   const figures = [...document.querySelectorAll('.photo-grid > figure')];
-  for (const figure of figures) figure.hidden = !figure.querySelector('img')?.getAttribute('src');
+  for (const figure of figures) figure.hidden = figure.hasAttribute('data-part-hidden') || !figure.querySelector('img')?.getAttribute('src');
   const visible = figures.filter(f => !f.hidden), count = visible.length;
   visible.forEach((figure, index) => { figure.dataset.gallerySpan = String(count === 1 ? 6 : count === 2 || count === 4 || count === 5 && index >= 3 ? 3 : 2); });
+}
+
+// Selectors come only from the site template. Saved settings contain stable IDs.
+const blocks = {
+  header: [
+    ['banner', 'Announcement bar', '.announcement'],
+    ['socials', 'Announcement social icons', '.announcement-socials'],
+    ['navigation', 'Navigation bar', '.header'],
+    ['links', 'Navigation links', '#navigation, .menu-toggle']
+  ],
+  hero: [['copy', 'Hero text and buttons', '.hero-text'], ['actions', 'Both buttons', '.hero .actions']],
+  highlights: [['strip', 'Highlights strip', '.values'], ['shortcut', 'Market shortcut', '.quick-find']],
+  menu: [
+    ['title', 'Menu introduction', '#menu .section-title'],
+    ['photos', 'Photo strip', '.food-strip'],
+    ['board', 'All menu items', '.menu-board'],
+    ...[1, 2, 3].map(n => ['row' + n, 'Menu item ' + n, '.menu-row:nth-child(' + n + ')']),
+    ['options', 'Filling combinations', '.signature details']
+  ],
+  sides: [
+    ['fillings', 'Fillings', '.filling-section'],
+    ['filters', 'Filling filters', '.filling-options .filters'],
+    ['dips', 'Sides and dips', '.sides > div:first-child'],
+    ['drinks', 'Drinks', '.sides > div:last-child']
+  ],
+  markets: [
+    ['title', 'Locations introduction', '#markets .section-title'],
+    ['days', 'Day filters', '#markets .days'],
+    ['count', 'Location count', '#market-count'],
+    ['locations', 'Location cards and filters', '.market-list, .market-meta, .days']
+  ],
+  giftcards: [
+    ['copy', 'Gift card text and button', '.giftcards-copy'],
+    ['art', 'Gift card artwork or photo', '.giftcards-display'],
+    ...[1, 2, 3].map(n => ['card' + n, 'Gift card ' + n, '.gift-card:nth-child(' + n + ')'])
+  ],
+  story: [['copy', 'Story text and button', '.story-content']],
+  instagram: [
+    ['title', 'Instagram introduction', '#instagram .section-title'],
+    ['feed', 'Posts and carousel controls', '.instagram-track, .instagram-controls, .instagram-fallback']
+  ],
+  gallery: [['title', 'Gallery introduction', '#gallery .section-title'], ['grid', 'All gallery photos', '.photo-grid']],
+  contact: [['actions', 'Contact buttons', '#contact .actions']],
+  footer: [
+    ['bar', 'Footer bar', 'footer'],
+    ['copyright', 'Copyright', 'footer > span'],
+    ['socials', 'Footer social icons', '.footer-socials'],
+    ['mobile', 'Mobile shortcut bar', '.mobile-nav']
+  ]
+};
+const whole = {
+  header: '.announcement, .header', highlights: '.values, .quick-find',
+  sides: '.filling-section, .sides', footer: 'footer, .mobile-nav'
+};
+export function visibilityOptions(section) {
+  const options = [['section', 'Show this section', whole[section.id] || section.target], ...(blocks[section.id] || [])];
+  for (const field of section.fields) {
+    if (field.type === 'alt' || field.id.endsWith('_link') || field.id === 'combinations_label') continue;
+    let selector = field.selector;
+    if (field.type === 'image' && field.id !== 'artwork_image') {
+      selector = selector.replace(/ (img|\.brand-logo)$/, '');
+      if (field.id === 'logo_image') selector += ' .wordmark';
+    }
+    if (field.id === 'announcement') selector = '.announcement-opening';
+    if (field.id === 'follow_text') selector = '.instagram-follow';
+    options.push([field.id, field.label.replace(/ text$/, ''), selector]);
+  }
+  return options;
+}
+
+export function applyVisibility(doc, section, content) {
+  const hidden = new Set(Array.isArray(content.hiddenParts) ? content.hiddenParts : []);
+  const parts = new Map();
+  for (const [key, , selector] of visibilityOptions(section)) {
+    const attr = key === 'section' ? 'data-section-hidden' : 'data-part-hidden';
+    for (const node of doc.querySelectorAll(selector)) {
+      if (key === 'section') node.toggleAttribute(attr, hidden.has(key));
+      else parts.set(node, parts.get(node) || hidden.has(key));
+    }
+  }
+  for (const [node, hide] of parts) node.toggleAttribute('data-part-hidden', hide);
+}
+
+export function syncLinks(doc) {
+  for (const link of doc.querySelectorAll('a[href^="#"]')) {
+    const id = link.getAttribute('href').slice(1);
+    const target = id ? doc.getElementById(id) : null;
+    link.toggleAttribute('data-target-hidden', Boolean(target?.closest('[data-section-hidden],[data-part-hidden]')));
+  }
 }

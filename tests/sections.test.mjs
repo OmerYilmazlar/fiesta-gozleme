@@ -290,3 +290,37 @@ test('editor controls are separate from market editing and preview cannot execut
   assert.equal(document.querySelector('#section-preview').getAttribute('sandbox'), 'allow-same-origin');
   assert.equal(document.querySelectorAll('form form').length, 0);
 });
+
+import { visibilityOptions } from '../section-content.js';
+
+test('all section and part switches hide and restore the same elements and content', () => {
+  const { document } = parseHTML(html);
+  for (const section of sections) {
+    const options = visibilityOptions(section);
+    assert.equal(new Set(options.map(([id]) => id)).size, options.length);
+    for (const [id, label, selector] of options) {
+      const nodes = [...document.querySelectorAll(selector)];
+      const attr = id === 'section' ? 'data-section-hidden' : 'data-part-hidden';
+      assert.ok(nodes.length, section.id + ' missing ' + selector);
+      const before = extractContent(document, section);
+      applyContent(document, section, { hiddenParts: [id] });
+      assert.ok(nodes.every(node => node.hasAttribute(attr)), section.id + ': ' + label);
+      applyContent(document, section, { hiddenParts: [] });
+      assert.ok(nodes.every(node => !node.hasAttribute(attr)), label);
+      assert.deepEqual(extractContent(document, section), before);
+    }
+  }
+});
+
+test('hidden destinations suppress shortcuts and nested preferences survive parent changes', () => {
+  const { document } = parseHTML(html);
+  const menu = sections.find(s => s.id === 'menu');
+  const sides = sections.find(s => s.id === 'sides');
+  applyContent(document, sides, { hiddenParts: ['drinks'] });
+  applyContent(document, menu, { hiddenParts: ['section'] });
+  const links = [...document.querySelectorAll('a[href="#menu"]')];
+  assert.ok(links.length && links.every(a => a.hasAttribute('data-target-hidden')));
+  applyContent(document, menu, {});
+  assert.ok(links.every(a => !a.hasAttribute('data-target-hidden')));
+  assert.ok(document.querySelector('.sides > div:last-child').hasAttribute('data-part-hidden'));
+});

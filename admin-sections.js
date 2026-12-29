@@ -1,7 +1,7 @@
 import { createChangeTracker } from './form-changes.js';
 import { cleanupImages, sweepImages } from './image-storage.js';
 import { StagedImages, prepareImage } from './staged-images.js';
-import { sections, validateContent, applyContent, syncCollections } from './section-content.js';
+import { sections, validateContent, applyContent, syncCollections, visibilityOptions } from './section-content.js';
 import { supabaseUrl } from './supabase-config.js';
 import { applyOrder } from './site-layout.js';
 import { createLayoutEditor } from './admin-layout.js';
@@ -13,7 +13,10 @@ export function createSectionEditor({ api, status }) {
   const staged = new StagedImages();
   const cleanupWarning = ' Image cleanup could not complete. Run 004-image-cleanup.sql in Supabase if you have not already; cleanup will retry next time you open Website sections.';
   let lastSweep = 0;
-  const values = () => Object.fromEntries([...form.querySelectorAll('[data-content-field]')].map(n => [n.dataset.contentField, n.value]));
+  const values = () => ({
+    ...Object.fromEntries([...form.querySelectorAll('[data-content-field]')].map(n => [n.dataset.contentField, n.value])),
+    hiddenParts: [...form.querySelectorAll('[data-visibility]')].filter(input => !input.checked).map(input => input.dataset.visibility)
+  });
   const changes = createChangeTracker(form, { read: values });
   const hasSectionChanges = () => !form.closest('[hidden]') && (changes.hasChanges() || staged.items.size > 0);
   const layout = createLayoutEditor({ api, status, onBusy: setBusy, onChange: order => {
@@ -39,6 +42,10 @@ export function createSectionEditor({ api, status }) {
   }
   $('#section-preview').addEventListener('load', () => {
     previewReady = true; const doc = $('#section-preview').contentDocument;
+    for (const row of rows) {
+      const saved = sections.find(item => item.id === row.id);
+      if (saved) applyContent(doc, saved, row.content);
+    }
     // The preview has no script permission; disable navigation as well.
     doc.addEventListener('click', e => e.preventDefault());
     preview();
@@ -56,12 +63,59 @@ export function createSectionEditor({ api, status }) {
     for (const n of form.querySelectorAll('input,textarea,button')) n.disabled = value;
     updateCollectionControls();
   }
+  function labelSections() {
+    for (const option of picker.options) {
+      const row = rows.find(item => item.id === option.value);
+      const hidden = row?.content.hiddenParts || [];
+      const suffix = hidden.includes('section') ? ' (hidden)' : hidden.length ? ' (partly hidden)' : '';
+      option.textContent = sections.find(item => item.id === option.value).label + suffix;
+    }
+  }
+  function renderVisibility(s, content) {
+    const box = document.createElement('div');
+    box.className = 'visibility-settings';
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    const list = document.createElement('div');
+    list.className = 'visibility-list';
+    details.append(summary, list);
+    const hint = document.createElement('p');
+    const publish = document.createElement('button');
+    publish.type = 'submit';
+    publish.textContent = 'Publish changes';
+    for (const [id, text] of visibilityOptions(s)) {
+      const label = document.createElement('label');
+      label.className = 'check';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.dataset.visibility = id;
+      input.checked = !content.hiddenParts?.includes(id);
+      label.append(input, text);
+      (id === 'section' ? box : list).append(label);
+    }
+    function describe() {
+      const hidden = values().hiddenParts;
+      const off = hidden.includes('section');
+      const count = hidden.length - Number(off);
+      summary.textContent = 'Show or hide individual parts' + (count ? ' (' + count + ' hidden)' : '');
+      hint.textContent = off ? 'Hidden after publishing. Tick the box again to restore this section and its saved settings.' : 'Untick to hide without deleting content. Publish changes to update the website.';
+      if (s.id === 'menu') hint.textContent += ' The menu includes fillings, sides and drinks.';
+      if (s.id === 'sides' && rows.find(r => r.id === 'menu')?.content.hiddenParts?.includes('section')) hint.textContent += ' The main menu is currently hidden.';
+    }
+    box.append(hint, details, publish);
+    form.querySelector('.visibility-settings')?.remove();
+    $('#section-fields').before(box);
+    box.addEventListener('input', describe);
+    describe();
+  }
   function render() {
     staged.clear();
     const s = section(); current = rows.find(r => r.id === s.id);
     if (!current) throw Error('Section setup is incomplete. Run 003-site-sections.sql in Supabase.');
     const content = { ...defaults[s.id], ...current.content };
     $('#section-fields').replaceChildren();
+    renderVisibility(s, content);
+    labelSections();
     $('#section-title').textContent = s.label;
     const groupIds = [...new Set(s.fields.map(f => f.group).filter(Boolean))], groups = new Map(), opened = new Set();
     let add;
@@ -144,6 +198,7 @@ export function createSectionEditor({ api, status }) {
       const result = await api(`/rest/v1/site_sections?id=eq.${current.id}&updated_at=eq.${encodeURIComponent(current.updated_at)}`, { method: 'PATCH', body: JSON.stringify({ content }) });
       if (!result.length) throw Error('Another editor changed this section. Copy your changes, then reload the section before publishing.');
       rows = rows.map(r => r.id === current.id ? result[0] : r); current = result[0];
+      labelSections();
       for (const input of form.querySelectorAll('[data-content-field]')) input.value = content[input.dataset.contentField];
       for (const f of section().fields.filter(f => f.type === 'image')) {
         const input = form.querySelector(`[data-content-field="${f.id}"]`);
@@ -165,7 +220,7 @@ export function createSectionEditor({ api, status }) {
   return {
     hasChanges,
     isBusy: () => busy,
-    clear() { staged.clear(); changes.clear(); layout.clear(); previewReady = false; current = null; rows = []; form.hidden = true; $('#section-fields').replaceChildren(); $('#section-preview').src = 'about:blank'; },
+    clear() { staged.clear(); changes.clear(); layout.clear(); previewReady = false; current = null; rows = []; form.hidden = true; form.querySelector('.visibility-settings')?.remove(); $('#section-fields').replaceChildren(); $('#section-preview').src = 'about:blank'; },
     async load() {
       form.hidden = true; setBusy(true); status('Loading website sections…');
       try {
